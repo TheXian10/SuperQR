@@ -68,10 +68,26 @@ jobs:
         run: cargo install cargo-apk --locked
       - name: Compilar APK
         run: cargo apk build --lib
+      # Comprueba que «Compartir → Super QR» se añade bien (lo mismo que hace la versión
+      # publicada) y firma el APK de prueba con una clave temporal.
+      - name: Añadir «Compartir» y firmar
+        run: |
+          APK=$(ls target/debug/apk/*.apk | head -n1)
+          python3 packaging/android/add_share.py "$APK" target/debug/apk "$RUNNER_TEMP/compartir.apk"
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          "$BT/aapt" dump xmltree "$RUNNER_TEMP/compartir.apk" AndroidManifest.xml | grep -i -E "activity|launchMode|hasCode|action"
+          "$BT/aapt" list "$RUNNER_TEMP/compartir.apk" | grep -E "classes.dex|\.so$"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/prueba.jks" -alias prueba -keyalg RSA -keysize 2048 -validity 100 \
+            -storepass prueba123 -keypass prueba123 -dname "CN=TheXian10, OU=Super QR"
+          mkdir -p dist
+          "$BT/zipalign" -f -p 4 "$RUNNER_TEMP/compartir.apk" "$RUNNER_TEMP/alineado.apk"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/prueba.jks" --ks-pass pass:prueba123 --key-pass pass:prueba123 \
+            --out dist/SuperQR-prueba-Android.apk "$RUNNER_TEMP/alineado.apk"
+          "$BT/apksigner" verify --min-sdk-version 24 dist/SuperQR-prueba-Android.apk
       - uses: actions/upload-artifact@v4
         with:
           name: SuperQR-Android
-          path: target/debug/apk/*.apk
+          path: dist/*.apk
 
   ios:
     name: iOS (compilación)

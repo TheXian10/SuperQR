@@ -1,3 +1,26 @@
+## Novedades de la versión 3.1 · What's new in 3.1
+
+- **La cámara ocupa toda la pantalla** para leer códigos (antes se veía pequeña), con un
+  visor en el centro y un botón grande para cerrarla.
+- **Cámara a color en Android** (antes se veía en blanco y negro).
+- **El teclado ya no tapa lo que escribes** en el teléfono: el panel sube y el campo de
+  texto se coloca a la vista.
+- **Más seguridad con lo que lees**: la app muestra a qué web lleva de verdad el código y
+  avisa de señales típicas de estafa (enlaces acortados, direcciones con números o con
+  «@», letras que imitan a otras webs, conexiones no seguras, descargas de apps, pagos).
+  Los códigos que intentan ejecutar algo no se abren. Para reutilizar un código leído en
+  tu diseño hay que confirmar que es tuyo o que tienes permiso.
+- **Compartir → Super QR (Android)**: comparte un enlace desde el navegador o cualquier
+  app, elige Super QR y verás su código QR al momento.
+
+---
+
+- **Full-screen camera** for reading codes, and **color camera on Android**.
+- **The keyboard no longer covers the text field** on phones.
+- **Safer reading**: shows where a link really goes and warns about common scam signs;
+  reusing a scanned code requires confirming it's yours.
+- **Share → Super QR (Android)**: share a link from any app and get its QR code instantly.
+
 ## Novedades de la versión 3.0 · What's new in 3.0
 
 - **Ahora se llama Super QR**, con su logo nuevo (el icono de la app, del instalador y del

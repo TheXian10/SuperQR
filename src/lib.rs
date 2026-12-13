@@ -21,6 +21,7 @@ pub mod picker;
 pub mod platform;
 pub mod qr;
 pub mod render;
+pub mod safety;
 pub mod style;
 
 use eframe::egui;

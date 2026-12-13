@@ -119,8 +119,8 @@ fn run(tx: Sender<CamEvent>, stop: Arc<AtomicBool>) {
         let Ok(img) = frame.decode_image::<RgbFormat>() else { continue };
         let (w, h) = (img.width() as usize, img.height() as usize);
         let rgb = img.into_raw();
-        // Vista previa (como mucho 640 de ancho).
-        let step = w.div_ceil(640).max(1);
+        // Vista previa (como mucho 1280 de ancho: se ve en toda la ventana).
+        let step = w.div_ceil(1280).max(1);
         let (pw, ph) = (w / step, h / step);
         let mut rgba = Vec::with_capacity(pw * ph * 4);
         for y in 0..ph {
@@ -278,25 +278,40 @@ pub mod android {
                     std::thread::sleep(std::time::Duration::from_millis(15));
                     continue;
                 }
-                let (mut w, mut h, mut stride, mut len) = (0i32, 0i32, 0i32, 0i32);
-                let mut data: *mut u8 = std::ptr::null_mut();
+                let (mut w, mut h) = (0i32, 0i32);
                 ffi::AImage_getWidth(img, &mut w);
                 ffi::AImage_getHeight(img, &mut h);
-                ffi::AImage_getPlaneRowStride(img, 0, &mut stride);
-                ffi::AImage_getPlaneData(img, 0, &mut data, &mut len);
-                let (w, h, stride) = (w as usize, h as usize, stride as usize);
+                let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+                if w == 0 || h == 0 {
+                    ffi::AImage_delete(img);
+                    continue;
+                }
+                // Los tres planos de la imagen: brillo (Y) y color (U y V).
+                let plane = |i: i32| -> Option<Plane> {
+                    let (mut row, mut pix, mut len) = (0i32, 0i32, 0i32);
+                    let mut data: *mut u8 = std::ptr::null_mut();
+                    ffi::AImage_getPlaneRowStride(img, i, &mut row);
+                    ffi::AImage_getPlanePixelStride(img, i, &mut pix);
+                    ffi::AImage_getPlaneData(img, i, &mut data, &mut len);
+                    (!data.is_null() && len > 0 && row > 0).then(|| Plane { data: std::slice::from_raw_parts(data, len as usize), row: row as usize, pix: pix.max(1) as usize })
+                };
+                let (py, pu, pv) = (plane(0), plane(1), plane(2));
                 let mut gray = vec![0u8; w * h];
-                if !data.is_null() && stride >= w && len as usize >= stride * (h - 1) + w {
-                    let src = std::slice::from_raw_parts(data, len as usize);
-                    for y in 0..h {
-                        gray[y * w..y * w + w].copy_from_slice(&src[y * stride..y * stride + w]);
+                let mut preview = None;
+                if let Some(y) = &py {
+                    if y.row >= w && y.data.len() >= y.row * (h.max(1) - 1) + w {
+                        for r in 0..h {
+                            gray[r * w..r * w + w].copy_from_slice(&y.data[r * y.row..r * y.row + w]);
+                        }
                     }
+                    // Vista previa girada según el sensor (normalmente 90°) y a color.
+                    preview = Some(rotated_color_preview(w, h, y, pu.as_ref(), pv.as_ref(), orientation, 960));
                 }
                 ffi::AImage_delete(img);
-                // Vista previa girada según el sensor (normalmente 90°), en gris.
-                let (pw, ph, rgba) = rotated_preview(w, h, &gray, orientation, 480);
-                if tx.send(CamEvent::Frame { w: pw, h: ph, rgba }).is_err() {
-                    break;
+                if let Some((pw, ph, rgba)) = preview {
+                    if tx.send(CamEvent::Frame { w: pw, h: ph, rgba }).is_err() {
+                        break;
+                    }
                 }
                 n += 1;
                 if n % 2 == 0 {
@@ -320,23 +335,45 @@ pub mod android {
         Ok(())
     }
 
-    /// Vista previa en gris girada `deg` grados (0, 90, 180 o 270) y reducida.
-    fn rotated_preview(w: usize, h: usize, gray: &[u8], deg: i32, max: usize) -> (usize, usize, Vec<u8>) {
+    /// Un plano de una imagen de la cámara: sus bytes, cuántos hay por fila y entre píxeles.
+    struct Plane<'a> {
+        data: &'a [u8],
+        row: usize,
+        pix: usize,
+    }
+
+    impl Plane<'_> {
+        fn at(&self, x: usize, y: usize) -> u8 {
+            self.data.get(y * self.row + x * self.pix).copied().unwrap_or(128)
+        }
+    }
+
+    /// Vista previa a color girada `deg` grados (0, 90, 180 o 270) y reducida a `max` píxeles
+    /// por lado como mucho. El color viene en YUV 4:2:0 (U y V a mitad de tamaño).
+    fn rotated_color_preview(w: usize, h: usize, y: &Plane, u: Option<&Plane>, v: Option<&Plane>, deg: i32, max: usize) -> (usize, usize, Vec<u8>) {
         let step = w.max(h).div_ceil(max).max(1);
         let (sw, sh) = (w / step, h / step);
         let (pw, ph) = if deg == 90 || deg == 270 { (sh, sw) } else { (sw, sh) };
         let mut out = vec![0u8; pw * ph * 4];
-        for y in 0..ph {
-            for x in 0..pw {
+        for oy in 0..ph {
+            for ox in 0..pw {
                 let (sx, sy) = match deg {
-                    90 => (y, sh - 1 - x),
-                    180 => (sw - 1 - x, sh - 1 - y),
-                    270 => (sw - 1 - y, x),
-                    _ => (x, y),
+                    90 => (oy, sh - 1 - ox),
+                    180 => (sw - 1 - ox, sh - 1 - oy),
+                    270 => (sw - 1 - oy, ox),
+                    _ => (ox, oy),
                 };
-                let v = gray[(sy * step).min(h - 1) * w + (sx * step).min(w - 1)];
-                let i = (y * pw + x) * 4;
-                out[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+                let (x, yy) = ((sx * step).min(w - 1), (sy * step).min(h - 1));
+                let l = y.at(x, yy) as f32;
+                let (cu, cv) = match (u, v) {
+                    (Some(u), Some(v)) => (u.at(x / 2, yy / 2) as f32 - 128.0, v.at(x / 2, yy / 2) as f32 - 128.0),
+                    _ => (0.0, 0.0),
+                };
+                let r = l + 1.402 * cv;
+                let g = l - 0.344 * cu - 0.714 * cv;
+                let b = l + 1.772 * cu;
+                let i = (oy * pw + ox) * 4;
+                out[i..i + 4].copy_from_slice(&[r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8, 255]);
             }
         }
         (pw, ph, out)

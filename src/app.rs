@@ -20,6 +20,7 @@ use crate::picker;
 use crate::platform::{self, FileKind};
 use crate::qr::{self, QrError, QrResult};
 use crate::render;
+use crate::safety;
 use crate::style::*;
 use eframe::egui::{self, Color32, FontFamily, FontId, RichText, Stroke, Vec2};
 use image::RgbaImage;
@@ -42,6 +43,8 @@ static DARK: AtomicBool = AtomicBool::new(false);
 
 /// Solo para pruebas: abrir la primera ventana de color que se dibuje.
 static FORCE_COLOR_OPEN: AtomicBool = AtomicBool::new(false);
+/// `--escribir`: pone el cursor en el primer campo de texto (para probar el teclado).
+static FORCE_FOCUS: AtomicBool = AtomicBool::new(false);
 
 /// Colores de la interfaz para el tema activo.
 struct Pal {
@@ -369,6 +372,8 @@ enum PickFor {
 struct ScanResult {
     text: String,
     preview: egui::TextureHandle,
+    /// La persona confirmó que el código es suyo o que puede usarlo (para reutilizarlo).
+    mine: bool,
 }
 
 /// Galería de fotos del teléfono (Android): pide permiso, busca las imágenes y prepara
@@ -504,6 +509,10 @@ pub struct QrApp {
     cam_wait_perm: bool,
     /// Ventana con lo leído (abrir enlace, usar en el código…).
     scan_dialog: bool,
+    /// Teléfono: alto del teclado en pantalla, en puntos (0 si está cerrado).
+    kb_height: f32,
+    /// Dónde estaba en pantalla el campo de texto activo (para que el teclado no lo tape).
+    focus_rect: Option<egui::Rect>,
     /// Ancho en píxeles de las miniaturas de la galería (sigue al tamaño en pantalla).
     thumb_px: u32,
 }
@@ -644,6 +653,8 @@ impl QrApp {
             cam_error: None,
             cam_wait_perm: false,
             scan_dialog: false,
+            kb_height: 0.0,
+            focus_rect: None,
         };
         // `--icono <n>`: empieza con un icono listo como logo (para las capturas de prueba).
         if let Some(n) = args.iter().position(|a| a == "--icono").and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<usize>().ok()) {
@@ -657,6 +668,16 @@ impl QrApp {
             app.read_qr_file(Path::new(path));
             app.toast = None;
         }
+        // `--compartido <texto>`: como si otra app lo hubiera compartido con Super QR.
+        if let Some(t) = args.iter().position(|a| a == "--compartido").and_then(|i| args.get(i + 1)) {
+            app.receive_shared(t);
+        }
+        // `--lectura <texto>`: muestra la ventana de un código leído con ese texto (pruebas).
+        if let Some(t) = args.iter().position(|a| a == "--lectura").and_then(|i| args.get(i + 1)) {
+            app.tab = Tab::Scan;
+            app.scan = Some(ScanResult { text: t.clone(), preview: to_texture(&cc.egui_ctx, "lectura", &RgbaImage::new(1, 1)), mine: false });
+            app.scan_dialog = true;
+        }
         // `--camara`: abre la sección «Leer» con la cámara encendida (para pruebas).
         if has("--camara") {
             app.tab = Tab::Scan;
@@ -665,6 +686,9 @@ impl QrApp {
         // `--color-abierto`: abre la primera ventana de color (para las capturas de prueba).
         if has("--color-abierto") {
             FORCE_COLOR_OPEN.store(true, Ordering::Relaxed);
+        }
+        if has("--escribir") {
+            FORCE_FOCUS.store(true, Ordering::Relaxed);
         }
         app
     }
@@ -1213,7 +1237,7 @@ impl QrApp {
         self.tab = Tab::Scan;
         match render::decode_qr(&img) {
             Some(text) => {
-                self.scan = Some(ScanResult { text, preview: to_texture(&self.preview_ctx(), "lectura", &thumb) });
+                self.scan = Some(ScanResult { text, preview: to_texture(&self.preview_ctx(), "lectura", &thumb), mine: false });
                 self.scan_failed = false;
                 self.scan_dialog = true;
             }
@@ -1288,7 +1312,7 @@ impl QrApp {
             self.scanner = None;
             self.cam_tex = None;
             let frame = self.cam_frame.take().unwrap_or_else(|| RgbaImage::new(1, 1));
-            self.scan = Some(ScanResult { text, preview: to_texture(ctx, "lectura", &frame) });
+            self.scan = Some(ScanResult { text, preview: to_texture(ctx, "lectura", &frame), mine: false });
             self.scan_failed = false;
             self.scan_dialog = true;
         } else if let Some(e) = error {
@@ -1300,48 +1324,66 @@ impl QrApp {
         }
     }
 
-    /// Ventana con lo que se leyó: si es un enlace, ofrece abrirlo en el navegador.
+    /// Ventana con lo leído: a dónde lleva, avisos de posibles engaños y qué hacer con él.
     fn scan_dialog_window(&mut self, ctx: &egui::Context) {
         if !self.scan_dialog {
             return;
         }
-        let Some(r) = &self.scan else {
+        let Some(r) = &mut self.scan else {
             self.scan_dialog = false;
             return;
         };
         let text = r.text.clone();
-        let t = text.trim();
-        let is_url = (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(char::is_whitespace);
+        let t = text.trim().to_string();
+        let rev = safety::review(&t);
         let mut action = 0;
         let modal = egui::Modal::new(egui::Id::new("lectura-qr")).show(ctx, |ui| {
-            let w = (ctx.screen_rect().width() - 48.0).clamp(240.0, 420.0);
+            let w = (ctx.screen_rect().width() - 48.0).clamp(240.0, 440.0);
             ui.set_width(w);
-            ui.label(RichText::new(if is_url { tr("Se encontró un enlace") } else { tr("Código leído") }).family(bold()).size(17.0));
-            ui.add_space(6.0);
-            egui::Frame::new().fill(pal().field).corner_radius(10).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                ui.set_width(w - 20.0);
-                ui.add(egui::Label::new(RichText::new(t).monospace()).wrap());
+            egui::ScrollArea::vertical().max_height(ctx.screen_rect().height() * 0.8).show(ui, |ui| {
+                ui.label(RichText::new(if rev.is_web { tr("Se encontró un enlace") } else { tr("Código leído") }).family(bold()).size(17.0));
+                ui.add_space(6.0);
+                if let Some(host) = &rev.host {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(tr("Lleva a:")).color(pal().hint));
+                        ui.label(RichText::new(host).family(bold()).size(16.0).color(if rev.warnings.is_empty() { pal().text } else { pal().warn }));
+                    });
+                    ui.add_space(4.0);
+                }
+                egui::Frame::new().fill(pal().field).corner_radius(10).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    ui.set_width(w - 20.0);
+                    ui.add(egui::Label::new(RichText::new(&t).monospace()).wrap());
+                });
+                review_notes(ui, &rev);
+                ui.add_space(8.0);
+                if rev.is_web && !rev.blocked {
+                    let label = if rev.warnings.is_empty() { tr("Abrir en el navegador") } else { tr("Abrir de todos modos") };
+                    let open = if rev.warnings.is_empty() {
+                        primary_btn(ui, true, &format!("🌐  {label}"), Vec2::new(w, 44.0))
+                    } else {
+                        ui.add(egui::Button::new(format!("🌐  {label}")).min_size(Vec2::new(w, 40.0)))
+                    };
+                    if open.clicked() {
+                        action = 1;
+                    }
+                }
+                // Reutilizar el contenido en tu propio diseño, solo si es tuyo.
+                ui.add_space(4.0);
+                ui.checkbox(&mut r.mine, tr("Este código es mío o tengo permiso para usarlo"));
+                if ui.add_enabled(r.mine, egui::Button::new(format!("✔  {}", tr("Usar en mi código"))).min_size(Vec2::new(w, 40.0))).clicked() {
+                    action = 2;
+                }
+                if platform::CAN_COPY_IMAGE && !rev.blocked && ui.add(egui::Button::new(format!("📋  {}", tr("Copiar texto"))).min_size(Vec2::new(w, 36.0))).clicked() {
+                    action = 3;
+                }
+                if ui.add(egui::Button::new(tr("Cerrar")).frame(false).min_size(Vec2::new(w, 34.0))).clicked() {
+                    action = 4;
+                }
             });
-            if is_url {
-                hint(ui, tr("Ábrelo solo si confías en quien te dio el código."));
-            }
-            ui.add_space(8.0);
-            if is_url && primary_btn(ui, true, &format!("🌐  {}", tr("Abrir en el navegador")), Vec2::new(w, 44.0)).clicked() {
-                action = 1;
-            }
-            if ui.add(egui::Button::new(format!("✔  {}", tr("Usar en mi código"))).min_size(Vec2::new(w, 40.0))).clicked() {
-                action = 2;
-            }
-            if platform::CAN_COPY_IMAGE && ui.add(egui::Button::new(format!("📋  {}", tr("Copiar texto"))).min_size(Vec2::new(w, 36.0))).clicked() {
-                action = 3;
-            }
-            if ui.add(egui::Button::new(tr("Cerrar")).frame(false).min_size(Vec2::new(w, 34.0))).clicked() {
-                action = 4;
-            }
         });
         match action {
             1 => {
-                picker::open_url(t);
+                picker::open_url(&t);
                 self.scan_dialog = false;
             }
             2 => {
@@ -1358,6 +1400,73 @@ impl QrApp {
                     self.scan_dialog = false;
                 }
             }
+        }
+    }
+
+    /// La cámara a pantalla completa (en el teléfono) o en toda la ventana (en el
+    /// ordenador), con un visor en el centro y un botón para cerrarla.
+    fn camera_window(&mut self, ctx: &egui::Context) {
+        if self.scanner.is_none() {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let ins = platform::safe_insets(screen, ctx.pixels_per_point());
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Area::new(egui::Id::new("camara-pantalla")).order(egui::Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+            // Ocupa toda la pantalla y no deja tocar lo de debajo.
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click_and_drag());
+            ui.painter().rect_filled(rect, 0.0, Color32::from_rgb(6, 6, 10));
+            let top = rect.top() + ins.top + 8.0;
+            let bottom = rect.bottom() - ins.bottom - 8.0;
+            let view = egui::Rect::from_min_max(egui::pos2(rect.left() + ins.left, top + 52.0), egui::pos2(rect.right() - ins.right, bottom - 96.0));
+            if let Some(tex) = &self.cam_tex {
+                // La imagen entera, lo más grande que quepa, sin deformarla.
+                let ts = tex.size_vec2();
+                let k = (view.width() / ts.x).min(view.height() / ts.y).max(0.01);
+                let img = egui::Rect::from_center_size(view.center(), ts * k);
+                ui.painter().image(tex.id(), img, full_uv(), Color32::WHITE);
+                // Visor: se oscurece lo de fuera y se marcan las esquinas.
+                let side = img.width().min(img.height()) * 0.7;
+                let v = egui::Rect::from_center_size(img.center(), Vec2::splat(side));
+                let dim = Color32::from_black_alpha(110);
+                let pnt = ui.painter().with_clip_rect(img);
+                pnt.rect_filled(egui::Rect::from_min_max(img.min, egui::pos2(img.max.x, v.min.y)), 0.0, dim);
+                pnt.rect_filled(egui::Rect::from_min_max(egui::pos2(img.min.x, v.max.y), img.max), 0.0, dim);
+                pnt.rect_filled(egui::Rect::from_min_max(egui::pos2(img.min.x, v.min.y), egui::pos2(v.min.x, v.max.y)), 0.0, dim);
+                pnt.rect_filled(egui::Rect::from_min_max(egui::pos2(v.max.x, v.min.y), egui::pos2(img.max.x, v.max.y)), 0.0, dim);
+                let (len, st) = (side * 0.16, Stroke::new(4.0f32, Color32::WHITE));
+                for (c, dx, dy) in [(v.left_top(), 1.0, 1.0), (v.right_top(), -1.0, 1.0), (v.left_bottom(), 1.0, -1.0), (v.right_bottom(), -1.0, -1.0)] {
+                    pnt.line_segment([c, c + Vec2::new(len * dx, 0.0)], st);
+                    pnt.line_segment([c, c + Vec2::new(0.0, len * dy)], st);
+                }
+            } else {
+                ui.put(egui::Rect::from_center_size(view.center(), Vec2::splat(48.0)), egui::Spinner::new().size(40.0).color(Color32::WHITE));
+                ui.painter().text(view.center() + Vec2::new(0.0, 44.0), egui::Align2::CENTER_CENTER, tr("Abriendo la cámara…"), FontId::proportional(15.0), Color32::WHITE);
+            }
+            // Arriba: título y botón de cerrar.
+            ui.painter().text(egui::pos2(rect.left() + ins.left + 18.0, top + 22.0), egui::Align2::LEFT_CENTER, tr("Leer con la cámara"), FontId::new(18.0, bold()), Color32::WHITE);
+            let xr = egui::Rect::from_center_size(egui::pos2(rect.right() - ins.right - 32.0, top + 22.0), Vec2::splat(44.0));
+            let xresp = ui.interact(xr, egui::Id::new("cerrar-camara"), egui::Sense::click());
+            ui.painter().circle_filled(xr.center(), 20.0, Color32::from_white_alpha(if xresp.hovered() { 60 } else { 34 }));
+            let (c, d) = (xr.center(), 7.0);
+            ui.painter().line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], Stroke::new(2.5f32, Color32::WHITE));
+            ui.painter().line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], Stroke::new(2.5f32, Color32::WHITE));
+            if xresp.on_hover_text(tr("Cerrar")).clicked() {
+                close = true;
+            }
+            // Abajo: qué hacer y un botón grande para cerrar.
+            let tw = (rect.width() - ins.left - ins.right - 40.0).max(120.0);
+            let galley = ui.painter().layout(tr("Apunta la cámara al código. Se lee solo en cuanto aparece entero.").to_string(), FontId::proportional(14.0), Color32::from_gray(225), tw);
+            let gpos = egui::pos2(rect.center().x - galley.size().x / 2.0, bottom - 92.0);
+            ui.painter().galley(gpos, galley, Color32::WHITE);
+            let br = egui::Rect::from_center_size(egui::pos2(rect.center().x, bottom - 26.0), Vec2::new(tw.min(320.0), 44.0));
+            if ui.put(br, egui::Button::new(RichText::new(tr("Detener la cámara")).size(15.0).color(Color32::WHITE)).fill(Color32::from_white_alpha(30)).corner_radius(22)).clicked() {
+                close = true;
+            }
+        });
+        if close {
+            self.scanner = None;
+            self.cam_tex = None;
         }
     }
 
@@ -1383,26 +1492,6 @@ impl QrApp {
         card(ui, tr("Con la cámara"), |ui| {
             if self.scanner.is_some() {
                 hint(ui, tr("Apunta la cámara al código. Se lee solo en cuanto aparece entero."));
-                if let Some(tex) = &self.cam_tex {
-                    let ts = tex.size_vec2();
-                    let w = ui.available_width();
-                    let k = (w / ts.x).min(360.0 / ts.y);
-                    let (rect, _) = ui.allocate_exact_size(ts * k, egui::Sense::hover());
-                    ui.painter().image(tex.id(), rect, full_uv(), Color32::WHITE);
-                    // Marco de visor en el centro.
-                    let side = rect.width().min(rect.height()) * 0.62;
-                    let v = egui::Rect::from_center_size(rect.center(), Vec2::splat(side));
-                    let (len, st) = (side * 0.18, Stroke::new(4.0f32, Color32::WHITE));
-                    for (c, dx, dy) in [(v.left_top(), 1.0, 1.0), (v.right_top(), -1.0, 1.0), (v.left_bottom(), 1.0, -1.0), (v.right_bottom(), -1.0, -1.0)] {
-                        ui.painter().line_segment([c, c + Vec2::new(len * dx, 0.0)], st);
-                        ui.painter().line_segment([c, c + Vec2::new(0.0, len * dy)], st);
-                    }
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(tr("Abriendo la cámara…"));
-                    });
-                }
                 stop_cam = ui.add(egui::Button::new(tr("Detener la cámara")).min_size(Vec2::new(ui.available_width(), 38.0))).clicked();
             } else {
                 hint(ui, tr("Usa la cámara de tu dispositivo (la webcam en el ordenador). La primera vez el sistema te pedirá permiso."));
@@ -1441,6 +1530,8 @@ impl QrApp {
             });
         }
         let mut apply: Option<String> = None;
+        let mut open_dialog = false;
+        let mut mine = self.scan.as_ref().is_some_and(|r| r.mine);
         if let Some(r) = &self.scan {
             card(ui, tr("Resultado"), |ui| {
                 let ts = r.preview.size_vec2();
@@ -1453,9 +1544,22 @@ impl QrApp {
                 ui.label(RichText::new(tr("Contenido del código")).small().color(pal().hint));
                 let mut t = r.text.clone();
                 ui.add(egui::TextEdit::multiline(&mut t).desired_rows(3).desired_width(f32::INFINITY).interactive(false));
+                let rev = safety::review(&r.text);
+                if let Some(host) = &rev.host {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(tr("Lleva a:")).color(pal().hint));
+                        ui.label(RichText::new(host).family(bold()).color(if rev.warnings.is_empty() { pal().text } else { pal().warn }));
+                    });
+                }
+                review_notes(ui, &rev);
                 ui.add_space(4.0);
                 let bw = ui.available_width();
-                if primary_btn(ui, true, &format!("✔  {}", tr("Usar en mi código")), Vec2::new(bw, 40.0)).clicked() {
+                if rev.is_web && !rev.blocked && ui.add(egui::Button::new(format!("🌐  {}", tr("Abrir en el navegador"))).min_size(Vec2::new(bw, 38.0))).clicked() {
+                    // Se abre la ventana con los avisos antes de ir al navegador.
+                    open_dialog = true;
+                }
+                ui.checkbox(&mut mine, tr("Este código es mío o tengo permiso para usarlo"));
+                if primary_btn(ui, mine, &format!("✔  {}", tr("Usar en mi código")), Vec2::new(bw, 40.0)).clicked() {
                     apply = Some(r.text.clone());
                 }
                 if platform::CAN_COPY_IMAGE && ui.add(egui::Button::new(format!("📋  {}", tr("Copiar texto"))).min_size(Vec2::new(bw, 34.0))).clicked() {
@@ -1463,9 +1567,37 @@ impl QrApp {
                 }
             });
         }
+        if let Some(r) = &mut self.scan {
+            r.mine = mine;
+        }
+        if open_dialog {
+            self.scan_dialog = true;
+        }
         if let Some(t) = apply {
             self.apply_scan(&t);
         }
+    }
+
+    /// Lo que otra app compartió con Super QR: se crea su código al momento.
+    fn receive_shared(&mut self, text: &str) {
+        // Muchas apps comparten «título + enlace»: se usa solo el enlace.
+        let link = text
+            .split(char::is_whitespace)
+            .map(|w| w.trim_matches(|c: char| matches!(c, '"' | '\'' | '<' | '>' | '(' | ')' | ',')))
+            .find(|w| w.starts_with("https://") || w.starts_with("http://"));
+        if let Some(url) = link {
+            self.content.kind = Kind::Url;
+            self.content.url = url.to_string();
+        } else {
+            self.content.kind = Kind::Text;
+            self.content.text = text.to_string();
+        }
+        self.scanner = None;
+        self.scan_dialog = false;
+        self.tab = Tab::Content;
+        // El código se ve grande: el cajón queda recogido.
+        self.sheet_open = false;
+        self.say(tr("Listo: este es el código QR de lo que compartiste."), true);
     }
 
     /// Guarda el contenido actual en el historial (si no es el último que ya está).
@@ -2070,7 +2202,11 @@ impl QrApp {
         // Alto del cajón abierto, siempre dentro de la pantalla (también si es muy baja).
         let max_h = (full.height() - 120.0).max(collapsed_h);
         let open_h = (full.height() * self.sheet_frac).clamp(collapsed_h.min(max_h), max_h);
-        let target = (if self.sheet_open { open_h } else { collapsed_h }).min(full.height().max(0.0));
+        let kb_open = self.kb_height > 0.0;
+        if kb_open {
+            self.sheet_open = true;
+        }
+        let target = (if kb_open { max_h } else if self.sheet_open { open_h } else { collapsed_h }).min(full.height().max(0.0));
         let dragging = ui.ctx().is_being_dragged(egui::Id::new("asa-cajon"));
         let sheet_h = ui.ctx().animate_value_with_time(egui::Id::new("alto-cajon"), target, if dragging { 0.0 } else { 0.2 });
 
@@ -2157,6 +2293,16 @@ impl QrApp {
             egui::ScrollArea::vertical().id_salt(("cajon", self.tab as usize)).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(ui.available_width() - 2.0);
                 self.options_body(ui);
+                ui.add_space(8.0);
+                // Con el teclado abierto, el campo en el que se escribe se mueve a la vista.
+                if kb_open {
+                    if let Some(r) = self.focus_rect {
+                        let clip = ui.clip_rect();
+                        if (r.bottom() > clip.bottom() - 6.0 || r.top() < clip.top()) && r.height() < clip.height() {
+                            ui.scroll_to_rect(r, Some(egui::Align::Center));
+                        }
+                    }
+                }
             });
         });
         ui.allocate_rect(full, egui::Sense::hover());
@@ -2257,7 +2403,10 @@ impl QrApp {
             // Un campo de una línea con su nombre encima.
             let field = |ui: &mut egui::Ui, label: &str, v: &mut String, hint: &str| {
                 ui.label(RichText::new(label).color(pal().hint).small());
-                ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(w).margin(Vec2::new(8.0, 6.0)));
+                let r = ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(w).margin(Vec2::new(8.0, 6.0)));
+                if FORCE_FOCUS.swap(false, Ordering::Relaxed) {
+                    r.request_focus();
+                }
             };
             let area = |ui: &mut egui::Ui, label: &str, v: &mut String, rows: usize| {
                 ui.label(RichText::new(label).color(pal().hint).small());
@@ -2980,6 +3129,12 @@ impl eframe::App for QrApp {
         // Márgenes del notch, la barra de estado y la de gestos.
         let ins = platform::safe_insets(screen, ctx.pixels_per_point());
         let m = |v: f32| v.round().clamp(0.0, 120.0) as i8;
+        // Teléfono: el teclado en pantalla tapa la parte de abajo; se deja ese espacio libre.
+        let kb = if phone { platform::keyboard_height(screen, ctx.pixels_per_point(), ctx.wants_keyboard_input()) } else { 0.0 };
+        self.kb_height = if kb > ins.bottom + 40.0 { kb } else { 0.0 };
+        if let Some(t) = platform::take_shared_text() {
+            self.receive_shared(&t);
+        }
 
         if phone {
             egui::TopBottomPanel::top("barra-app")
@@ -2991,16 +3146,27 @@ impl eframe::App for QrApp {
                     bottom: 3,
                 }))
                 .show(ctx, |ui| self.app_bar(ui));
-            let nav = egui::TopBottomPanel::bottom("navegacion")
-                .show_separator_line(false)
-                .frame(egui::Frame::new().fill(p.card).inner_margin(egui::Margin {
-                    left: m(ins.left),
-                    right: m(ins.right),
-                    top: 0,
-                    bottom: m(2.0 + ins.bottom),
-                }))
-                .show(ctx, |ui| self.bottom_nav(ui));
-            self.toast_bottom = nav.response.rect.height() + 82.0;
+            if self.kb_height > 0.0 {
+                // Mientras se escribe, la barra de secciones se esconde y queda el hueco del
+                // teclado, para que el campo de texto no quede debajo de él.
+                egui::TopBottomPanel::bottom("teclado")
+                    .show_separator_line(false)
+                    .exact_height(self.kb_height)
+                    .frame(egui::Frame::new().fill(p.card))
+                    .show(ctx, |_| {});
+                self.toast_bottom = self.kb_height + 70.0;
+            } else {
+                let nav = egui::TopBottomPanel::bottom("navegacion")
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().fill(p.card).inner_margin(egui::Margin {
+                        left: m(ins.left),
+                        right: m(ins.right),
+                        top: 0,
+                        bottom: m(2.0 + ins.bottom),
+                    }))
+                    .show(ctx, |ui| self.bottom_nav(ui));
+                self.toast_bottom = nav.response.rect.height() + 82.0;
+            }
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(p.canvas).inner_margin(egui::Margin { left: m(ins.left), right: m(ins.right), top: 0, bottom: 0 }))
                 .show(ctx, |ui| self.phone_body(ui));
@@ -3060,10 +3226,13 @@ impl eframe::App for QrApp {
         self.file_list_window(ctx);
         self.source_choice_window(ctx);
         self.gallery_window(ctx);
+        self.camera_window(ctx);
         self.scan_dialog_window(ctx);
         self.about_window(ctx);
         self.show_toast(ctx);
         self.handle_screenshot(ctx);
+        // Dónde quedó el campo de texto activo (el cajón lo mueve a la vista con el teclado).
+        self.focus_rect = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
     }
 }
 
@@ -3474,6 +3643,17 @@ fn slider_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) ->
             add(ui);
         });
     }
+}
+
+/// Avisos de seguridad de un contenido leído y un consejo contra las estafas.
+fn review_notes(ui: &mut egui::Ui, rev: &safety::Review) {
+    for w in &rev.warnings {
+        warn(ui, w);
+    }
+    if rev.is_web && rev.warnings.is_empty() {
+        hint(ui, tr("No se ven señales de engaño, pero ábrelo solo si confías en quien puso el código."));
+    }
+    hint(ui, tr("Cuidado con los códigos pegados encima de otros: los estafadores copian códigos reales y cambian a dónde llevan."));
 }
 
 fn hint(ui: &mut egui::Ui, text: &str) {

@@ -273,6 +273,68 @@ pub fn safe_insets(screen: eframe::egui::Rect, ppp: f32) -> Insets {
     Insets::default()
 }
 
+/// Alto, en puntos, del teclado en pantalla de un teléfono (0 si está cerrado).
+///
+/// - Android: se mide la zona visible de la ventana (lo que queda por encima del teclado).
+/// - iOS: no hay forma sencilla de medirlo desde aquí; se usa el alto típico.
+/// - Con `--movil` en el escritorio se simula, para probar cómo se ve.
+pub fn keyboard_height(screen: eframe::egui::Rect, ppp: f32, wanted: bool) -> f32 {
+    let _ = (ppp, screen);
+    if !wanted {
+        return 0.0;
+    }
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        // Se pregunta al sistema como mucho cada 150 ms.
+        static LAST: Mutex<Option<(Instant, f32)>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((t, v)) = *last {
+            if t.elapsed() < Duration::from_millis(150) {
+                return v;
+            }
+        }
+        let v = match crate::picker::android::bottom_cover_px() {
+            // Menos del 15 % de la pantalla es solo la barra de navegación.
+            Some((cover, h)) if h > 0 && cover as f32 > h as f32 * 0.15 => cover as f32 / ppp,
+            _ => 0.0,
+        };
+        *last = Some((Instant::now(), v));
+        return v;
+    }
+    #[allow(unreachable_code)]
+    if cfg!(target_os = "ios") || SIMULATED.get().is_some() {
+        let k = if screen.width() > screen.height() { 0.52 } else { 0.40 };
+        return screen.height() * k;
+    }
+    0.0
+}
+
+/// Texto que otra app compartió con Super QR (Android: «Compartir → Super QR»). La
+/// pequeña actividad de Java que recibe lo compartido lo deja en un archivo; aquí se lee
+/// y se borra.
+pub fn take_shared_text() -> Option<String> {
+    #[cfg(target_os = "android")]
+    {
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+            return None;
+        }
+        *last = Some(Instant::now());
+        let path = ANDROID_APP.get()?.internal_data_path()?.join("compartido.txt");
+        let text = std::fs::read_to_string(&path).ok()?;
+        let _ = std::fs::remove_file(&path);
+        let text = text.trim().to_string();
+        return (!text.is_empty()).then_some(text);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// En Android, abre o cierra el teclado en pantalla (egui no lo hace solo allí).
 pub fn set_soft_keyboard(show: bool) {
     #[cfg(target_os = "android")]

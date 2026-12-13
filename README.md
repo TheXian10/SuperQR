@@ -24,8 +24,11 @@ Descarga el programa para tu sistema en
 - **35 iconos listos** para el centro, con sus propios colores (fondo y símbolo, sin cambiar
   los del código) y la forma que elijas; tu propia imagen también se puede pintar de un
   solo color.
-- **Leer un QR con la cámara** (la del teléfono o la webcam del ordenador) **o desde una
-  foto**; si el código tiene un enlace, la app ofrece abrirlo en el navegador.
+- **Leer un QR con la cámara** (a pantalla completa; la del teléfono o la webcam del
+  ordenador) **o desde una foto**; si el código tiene un enlace, la app muestra a qué web
+  lleva de verdad, avisa de señales de estafa y ofrece abrirlo en el navegador.
+- **Compartir → Super QR** (Android): comparte un enlace desde cualquier app y aparece su
+  código QR.
 - **Crear varios a la vez** (uno por línea) y lista de
   **recientes**.
 - **31 diseños listos** en una galería con miniaturas y categorías, y el botón
@@ -149,6 +152,8 @@ licencias están en `THIRD-PARTY.md`.
 | `src/render.rs` | Dibuja el QR (PNG y SVG) y comprueba que se pueda leer |
 | `src/camera.rs` | Lee códigos QR con la cámara o la webcam |
 | `src/picker.rs` | Selectores de fotos y archivos del sistema, abrir enlaces |
+| `src/safety.rs` | Revisa lo leído de un código y avisa de posibles estafas |
+| `packaging/android/` | Actividad «Compartir → Super QR» (Java) y el script que la añade al APK |
 | `src/i18n.rs` | Traducciones de la interfaz |
 | `src/platform.rs` | Diferencias entre escritorio y móvil |
 
@@ -180,8 +185,9 @@ of ways to decorate them. Written in Rust with [egui](https://github.com/emilk/e
   (optionally cropped into a circle) and 7 frame types: label below/above, border with
   text, speech bubble, viewfinder and instant photo.
 - **35 ready-made center icons** with their own colors, independent from the code's.
-- **Read a QR with the camera** (phone camera or computer webcam) **or from a photo**, and
-  open the link in your browser.
+- **Read a QR with the camera** (full screen; phone camera or computer webcam) **or from a
+  photo**, with scam warnings before opening the link in your browser.
+- **Share → Super QR** (Android): share a link from any app to get its QR code.
 - **31 ready-made designs** in a gallery with categories, plus a **"Surprise me"** button
   that creates a random design that still scans.
 - **Undo and redo** (Ctrl+Z / Ctrl+Y) and more shortcuts: Ctrl+S saves, Ctrl+Shift+C copies,

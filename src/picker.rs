@@ -238,7 +238,9 @@ pub mod android {
         let vm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as *mut jni::sys::JavaVM) }.ok()?;
         let mut env = vm.attach_current_thread_permanently().ok()?;
         let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
-        let r = f(&mut env, &activity);
+        // Un marco local: las referencias que se crean dentro se liberan al salir (el hilo
+        // queda unido a Java para siempre y, sin esto, se acumularían hasta cerrar la app).
+        let r = env.with_local_frame(32, |env| f(env, &activity));
         if env.exception_check().unwrap_or(false) {
             let _ = env.exception_clear();
         }
@@ -299,6 +301,20 @@ pub mod android {
             env.call_method(act, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&chooser)])?;
             Ok(())
         });
+    }
+
+    /// Alto, en píxeles, de lo que tapa la parte de abajo de la ventana: el teclado en
+    /// pantalla (si está abierto) y la barra de navegación.
+    pub fn bottom_cover_px() -> Option<(i32, i32)> {
+        with_env(|env, act| {
+            let win = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+            let decor = env.call_method(&win, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+            let rect = env.new_object("android/graphics/Rect", "()V", &[])?;
+            env.call_method(&decor, "getWindowVisibleDisplayFrame", "(Landroid/graphics/Rect;)V", &[JValue::Object(&rect)])?;
+            let bottom = env.get_field(&rect, "bottom", "I")?.i()?;
+            let height = env.call_method(&decor, "getHeight", "()I", &[])?.i()?;
+            Ok((height - bottom, height))
+        })
     }
 
     /// Muestra el aviso del sistema para pedir un permiso.

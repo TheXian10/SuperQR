@@ -208,6 +208,13 @@ jobs:
           APK=$(ls target/release/apk/*.apk | head -n1)
           test -f "$APK" || { echo "::error::No se creó el APK"; exit 1; }
           cp "$APK" "$RUNNER_TEMP/sin-firmar.apk"
+          # Se añade «Compartir → Super QR» (actividad de Java). Si fallara, se publica el
+          # APK sin esa función en vez de no publicar nada.
+          if python3 packaging/android/add_share.py "$APK" target/release/apk "$RUNNER_TEMP/compartir.apk"; then
+            cp "$RUNNER_TEMP/compartir.apk" "$RUNNER_TEMP/sin-firmar.apk"
+          else
+            echo "::warning::No se pudo añadir «Compartir → Super QR» al APK"
+          fi
       # Android rechaza los APK sin firma («el paquete no es válido»). Se alinea y se firma
       # siempre con apksigner (firmas v1, v2 y v3) y se comprueba antes de publicar.
       - name: Firmar y comprobar el APK
