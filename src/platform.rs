@@ -256,7 +256,9 @@ pub fn safe_insets(screen: eframe::egui::Rect, ppp: f32) -> Insets {
             // Arriba basta con la barra de estado (con notch rara vez pasa de 48 puntos).
             return Insets {
                 top: (lim(r.top as f32, h) / ppp).min(48.0),
-                bottom: lim(h - r.bottom as f32, h) / ppp,
+                // Abajo, solo la barra de navegación: si el sistema cuenta también el teclado,
+                // de eso se ocupa `keyboard_height`.
+                bottom: (lim(h - r.bottom as f32, h) / ppp).min(56.0),
                 left: lim(r.left as f32, w) / ppp,
                 right: lim(w - r.right as f32, w) / ppp,
             };
@@ -295,10 +297,29 @@ pub fn keyboard_height(screen: eframe::egui::Rect, ppp: f32, wanted: bool) -> f3
                 return v;
             }
         }
+        let screen_px = screen.height() * ppp;
+        // Lo que tapa la parte de abajo según la zona de contenido que da el sistema.
+        let content_cover = ANDROID_APP
+            .get()
+            .map(|a| a.content_rect())
+            .filter(|r| r.bottom > r.top)
+            .map(|r| (screen_px - r.bottom as f32).max(0.0))
+            .unwrap_or(0.0);
         let v = match crate::picker::android::bottom_cover_px() {
-            // Menos del 15 % de la pantalla es solo la barra de navegación.
-            Some((cover, h)) if h > 0 && cover as f32 > h as f32 * 0.15 => cover as f32 / ppp,
-            _ => 0.0,
+            Some((cover, ime, h)) => {
+                let h = if h > 0 { h as f32 } else { screen_px };
+                // Se usa la medida más grande de las tres; menos del 15 % de la pantalla es
+                // solo la barra de navegación, no el teclado.
+                let big = (cover as f32).max(ime.unwrap_or(0) as f32).max(content_cover);
+                if big > h * 0.15 {
+                    big / ppp
+                } else {
+                    0.0
+                }
+            }
+            // Si no se pudo preguntar al sistema, se deja el hueco de un teclado típico.
+            None if content_cover > screen_px * 0.15 => content_cover / ppp,
+            None => screen.height() * 0.40,
         };
         *last = Some((Instant::now(), v));
         return v;

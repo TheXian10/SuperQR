@@ -1,3 +1,15 @@
+## Novedades de la versión 3.1.1 · What's new in 3.1.1
+
+- **Arreglado: el teclado del teléfono tapaba lo que escribías.** En Android la app no
+  detectaba bien el teclado (el sistema ya lo contaba como parte del margen de abajo). Ahora
+  lo mide con la información exacta de Android 11 o más nuevo (y con la zona visible en
+  versiones anteriores), sube el panel y deja a la vista el campo en el que escribes.
+
+---
+
+- **Fixed: the phone keyboard covered what you were typing.** Android's keyboard is now
+  measured correctly; the panel moves up and the text field stays visible.
+
 ## Novedades de la versión 3.1 · What's new in 3.1
 
 - **La cámara ocupa toda la pantalla** para leer códigos (antes se veía pequeña), con un

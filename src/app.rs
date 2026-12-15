@@ -3131,7 +3131,13 @@ impl eframe::App for QrApp {
         let m = |v: f32| v.round().clamp(0.0, 120.0) as i8;
         // Teléfono: el teclado en pantalla tapa la parte de abajo; se deja ese espacio libre.
         let kb = if phone { platform::keyboard_height(screen, ctx.pixels_per_point(), ctx.wants_keyboard_input()) } else { 0.0 };
-        self.kb_height = if kb > ins.bottom + 40.0 { kb } else { 0.0 };
+        // (No se compara con el margen de abajo: en Android ese margen ya incluye el teclado.)
+        self.kb_height = if kb > 60.0 { kb } else { 0.0 };
+        // El teclado tarda un momento en abrirse (y en cerrarse): mientras se escribe se
+        // vuelve a medir cada poco, aunque no se toque la pantalla.
+        if phone && ctx.wants_keyboard_input() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
         if let Some(t) = platform::take_shared_text() {
             self.receive_shared(&t);
         }

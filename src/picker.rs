@@ -305,7 +305,12 @@ pub mod android {
 
     /// Alto, en píxeles, de lo que tapa la parte de abajo de la ventana: el teclado en
     /// pantalla (si está abierto) y la barra de navegación.
-    pub fn bottom_cover_px() -> Option<(i32, i32)> {
+    ///
+    /// Devuelve `(tapado, teclado, alto)`: lo tapado según la zona visible de la ventana, el
+    /// alto exacto del teclado que da Android 11+ (`None` en versiones anteriores) y el alto
+    /// de la ventana, todo en píxeles.
+    pub fn bottom_cover_px() -> Option<(i32, Option<i32>, i32)> {
+        let api = sdk_int();
         with_env(|env, act| {
             let win = env.call_method(act, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
             let decor = env.call_method(&win, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
@@ -313,7 +318,19 @@ pub mod android {
             env.call_method(&decor, "getWindowVisibleDisplayFrame", "(Landroid/graphics/Rect;)V", &[JValue::Object(&rect)])?;
             let bottom = env.get_field(&rect, "bottom", "I")?.i()?;
             let height = env.call_method(&decor, "getHeight", "()I", &[])?.i()?;
-            Ok((height - bottom, height))
+            // Android 11+: el alto del teclado tal cual (WindowInsets.Type.ime()).
+            let mut ime = None;
+            if api >= 30 {
+                let insets = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
+                if !insets.is_null() {
+                    let kind = env.call_static_method("android/view/WindowInsets$Type", "ime", "()I", &[])?.i()?;
+                    let r = env.call_method(&insets, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(kind)])?.l()?;
+                    if !r.is_null() {
+                        ime = Some(env.get_field(&r, "bottom", "I")?.i()?);
+                    }
+                }
+            }
+            Ok((height - bottom, ime, height))
         })
     }
 
